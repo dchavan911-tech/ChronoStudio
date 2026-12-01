@@ -1,0 +1,78 @@
+name: Build TimeDot v1.9 Fixed APK (SDK Fix)
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - name: Extract TimeDot source
+        run: |
+          mkdir -p timedot-build
+          unzip -q TimeDot-v1.9-source.zip -d timedot-build
+          test -f timedot-build/settings.gradle
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v5
+        with:
+          gradle-version: '8.9'
+      - name: Install Android SDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "Android SDK: $sdk"
+          echo "ANDROID_HOME=$sdk" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$sdk" >> "$GITHUB_ENV"
+          if [[ ! -f "$sdk/platforms/android-35/android.jar" || ! -x "$sdk/build-tools/35.0.0/aapt2" ]]; then
+            manager="$sdk/cmdline-tools/latest/bin/sdkmanager"
+            if [[ ! -x "$manager" ]]; then
+              manager=$(find "$sdk/cmdline-tools" -path '*/bin/sdkmanager' -type f -print 2>/dev/null | sort -V | tail -n 1 || true)
+            fi
+            if [[ -z "$manager" || ! -x "$manager" ]]; then
+              echo '::error::Android SDK command-line tools not found.'
+              exit 1
+            fi
+            "$manager" --sdk_root="$sdk" --install 'platforms;android-35' 'build-tools;35.0.0'
+          else
+            echo 'Required Android SDK packages already installed.'
+          fi
+          test -f "$sdk/platforms/android-35/android.jar"
+          test -x "$sdk/build-tools/35.0.0/aapt2"
+          java -version
+          gradle --version
+          node --version
+      - name: Test countdown logic
+        working-directory: timedot-build
+        run: |
+          mkdir -p /tmp/timedot-tests
+          javac -d /tmp/timedot-tests app/src/main/java/com/timedot/widget/Countdown.java tests/CountdownTest.java
+          java -cp /tmp/timedot-tests CountdownTest
+          node tests/test-html.js
+      - name: Optional persistent signing key
+        env:
+          KEYSTORE_BASE64: ${{ secrets.TIMEDOT_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/timedot.jks"
+            echo "TIMEDOT_KEYSTORE=$RUNNER_TEMP/timedot.jks" >> "$GITHUB_ENV"
+          fi
+      - name: Build APK
+        working-directory: timedot-build
+        env:
+          TIMEDOT_STORE_PASSWORD: ${{ secrets.TIMEDOT_STORE_PASSWORD }}
+          TIMEDOT_KEY_ALIAS: ${{ secrets.TIMEDOT_KEY_ALIAS }}
+          TIMEDOT_KEY_PASSWORD: ${{ secrets.TIMEDOT_KEY_PASSWORD }}
+        run: |
+          gradle --no-daemon :app:assembleDebug
+          mkdir -p ../output
+          cp app/build/outputs/apk/debug/app-debug.apk ../output/TimeDot-v1.9-Fixed.apk
+      - uses: actions/upload-artifact@v6
+        with:
+          name: TimeDot-v1.9-Fixed-APK
+          path: output/TimeDot-v1.9-Fixed.apk
+          if-no-files-found: error
